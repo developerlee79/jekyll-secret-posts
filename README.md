@@ -73,7 +73,7 @@ secret_posts:
   list_urls: true
 ```
 
-URLs are hashed with SHA-256 using the `JEKYLL_SECRET_SALT` environment variable as salt. The plugin still builds without it, but what gets hashed is only the collection name and the file path — both of which are usually public in your repository — so **without a salt the URLs are guessable**. The build warns when the salt is missing or shorter than 16 characters.
+URLs are hashed with SHA-256 using the `JEKYLL_SECRET_SALT` environment variable as salt. Without it, what gets hashed is only the collection name and the file path — both of which are usually public in your repository — so **without a salt the URLs are guessable**. For that reason `jekyll build` stops with an error when the salt is missing; `jekyll serve` still runs for local preview and only warns. A salt shorter than 16 characters builds with a warning.
 
 Use a long random value and keep it out of the repository:
 
@@ -87,14 +87,14 @@ Changing the salt changes every secret URL, so previously shared links stop work
 Set it before build and build:
 
 ```bash
-export JEKYLL_SECRET_SALT="my-secret"
+export JEKYLL_SECRET_SALT="<your long random value>"
 bundle exec jekyll build
 ```
 
 or run build with the environment variable:
 
 ```bash
-JEKYLL_SECRET_SALT="my-secret" bundle exec jekyll build
+JEKYLL_SECRET_SALT="<your long random value>" bundle exec jekyll build
 ```
 
 Then you will be able to find the hashed URL in the build log like this:
@@ -150,6 +150,8 @@ The plugin does the following on every secret page:
 * sets `sitemap: false` so the URL stays out of `jekyll-sitemap` output
 * injects `<meta name="robots" content="noindex, nofollow">`
 * injects `<meta name="referrer" content="no-referrer">`, so the secret URL is not handed to third parties in the `Referer` header of outbound links, images, or scripts
+* serves the post only at its hashed URL: a `permalink` from the post's front matter or from `defaults` in `_config.yml` is ignored with a build warning, and `sitemap: true` is overridden
+* leaves `page.next` and `page.previous` empty, so a layout with previous/next links does not lead from one secret post to the others
 
 Only files with YAML front matter become secret posts. Jekyll reads a file without front matter as a static file, which never goes through the hashing, so such files would be published unhashed at `/<collection_name>/<path>`. The plugin drops them from the build instead and names them in a build warning — so **attachments do not belong in the secret directory**. Put images and downloads somewhere else and link to them; note that they are then public to anyone who guesses their URL.
 
@@ -157,6 +159,8 @@ If your site already declares a collection under the same name, the plugin takes
 
 It cannot protect against the following, which are up to your site:
 
+* **Who can read your repository and your deploy branch.** The Markdown source of every secret post sits in the repository, so a public repository publishes the posts themselves, salt or no salt. Likewise, deploying the built `_site` to a branch of a public repository (a `gh-pages` branch, for example) lists every `/<url_prefix>/<token>/` directory. Keep the repository private, or deploy with an artifact (such as `actions/deploy-pages`) that does not commit the build output.
+* **Scripts and widgets on secret pages.** Analytics, comment systems keyed by page path, and similar embeds receive the page URL from the browser and may store or publish it. Leave them out of secret pages, for example with `{% unless page.collection == "secret" %}` around the include.
 * **Templates that iterate over all documents.** Search-index generators and "all content" listings usually loop over `site.documents` or `site.collections`, which include secret posts. A template like `{% for d in site.documents %}` will publish every secret URL and title into `search.json`. Exclude the secret collection in any such template.
 * **Server-side indexing.** `noindex` is a request; crawlers that ignore it, and anyone with the link, still get the content.
 * **Anything requiring real authentication.** If the content must not be readable by a URL holder, this plugin is the wrong tool.

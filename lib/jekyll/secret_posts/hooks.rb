@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "jekyll/secret_posts/config"
+require "jekyll/secret_posts/sealed"
 require "jekyll/secret_posts/url_tokenizer"
 
 module Jekyll
@@ -31,11 +32,12 @@ module Jekyll
         Jekyll::Hooks.register(:site, :after_init) do |site|
           register_secret_collection(site)
         end
-        Jekyll::Hooks.register(:site, :post_read) do |site|
+        Jekyll::Hooks.register(:site, :post_read, priority: :high) do |site|
           drop_secret_static_files(site)
+          seal_secret_documents(site)
         end
-        Jekyll::Hooks.register(:documents, :post_init) do |doc|
-          apply_secret_permalink(doc)
+        Jekyll::Hooks.register(:site, :pre_render, priority: :high) do |site|
+          seal_secret_documents(site)
         end
       end
 
@@ -105,12 +107,13 @@ module Jekyll
                            "or set secret_posts.collection_name instead."
       end
 
-      def self.apply_secret_permalink(doc)
-        config = secret_config_for(doc)
-        return unless config
+      def self.seal_secret_documents(site)
+        config = Config.new(site.config)
+        collection = site.collections[config.collection_name]
+        return unless collection
 
-        doc.data["permalink"] = UrlTokenizer.new(config).url_for(doc.collection.label, doc.relative_path)
-        doc.data["sitemap"] = false
+        tokenizer = UrlTokenizer.new(config)
+        collection.docs.each { |doc| Sealed.apply(doc, tokenizer) unless doc.is_a?(Sealed) }
       end
 
       # Returns the Config when doc belongs to the secret collection, otherwise nil.

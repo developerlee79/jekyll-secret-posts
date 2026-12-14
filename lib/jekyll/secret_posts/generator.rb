@@ -18,17 +18,24 @@ module Jekyll
               "#{Config::MIN_SALT_LENGTH} characters. Use a longer random value."
       }.freeze
 
+      MISSING_SALT_ERROR = "Secret posts: JEKYLL_SECRET_SALT is not set, so secret URLs could be derived " \
+                           "from the collection name and file path alone. Set it before building; " \
+                           "only `jekyll serve` builds without it."
+
       def generate(site)
         config = Config.new(site.config)
-        warn_about_salt(config)
+        check_salt(site, config)
         add_secret_index_page(site, config)
         log_secret_urls(site, config) if config.list_urls?
       end
 
       private
 
-      def warn_about_salt(config)
-        warning = SALT_WARNINGS[config.salt_strength]
+      def check_salt(site, config)
+        strength = config.salt_strength
+        raise Jekyll::Errors::FatalException, MISSING_SALT_ERROR if strength == :missing && !site.config["serving"]
+
+        warning = SALT_WARNINGS[strength]
         Jekyll.logger.warn warning if warning
       end
 
