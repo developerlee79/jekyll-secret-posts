@@ -15,9 +15,6 @@ Naming/FileName:
   Exclude:
     - lib/jekyll-secret-posts.rb
 
-Gemspec/RequireMFA:
-  Enabled: false
-
 Gemspec/DevelopmentDependencies:
   Enabled: false
 

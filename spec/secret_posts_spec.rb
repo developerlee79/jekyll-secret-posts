@@ -3,17 +3,13 @@
 require "ostruct"
 require "tmpdir"
 require "fileutils"
+require "open3"
+require "rbconfig"
 require "spec_helper"
 require "jekyll/secret_posts/config"
 require "jekyll/secret_posts/url_tokenizer"
 require "jekyll/secret_posts/generator"
 require "jekyll/secret_posts/hooks"
-
-RSpec.describe Jekyll::SecretPosts do
-  it "has a version number" do
-    expect(Jekyll::SecretPosts).to be_a(Module)
-  end
-end
 
 RSpec.describe Jekyll::SecretPosts::Config do
   let(:config) { described_class.new(site_config) }
@@ -411,6 +407,14 @@ RSpec.describe Jekyll::SecretPosts::Generator do
     allow(site).to receive(:in_theme_dir).and_return("/tmp/source")
   end
 
+  around do |example|
+    original = ENV.fetch("JEKYLL_SECRET_SALT", nil)
+    ENV["JEKYLL_SECRET_SALT"] = "generator-spec-salt-0123456789"
+    example.run
+  ensure
+    ENV["JEKYLL_SECRET_SALT"] = original
+  end
+
   it "adds secret index redirect page to site.pages" do
     generator = described_class.new
     generator.generate(site)
@@ -449,16 +453,6 @@ RSpec.describe Jekyll::SecretPosts::Generator do
       example.run
     ensure
       ENV["JEKYLL_SECRET_SALT"] = original
-    end
-
-    it "warns when JEKYLL_SECRET_SALT is unset" do
-      ENV["JEKYLL_SECRET_SALT"] = nil
-      logger = double("logger", info: nil, warn: nil)
-      allow(Jekyll).to receive(:logger).and_return(logger)
-
-      described_class.new.generate(site)
-
-      expect(logger).to have_received(:warn).with(/JEKYLL_SECRET_SALT is not set/)
     end
 
     it "warns when JEKYLL_SECRET_SALT is too short" do
@@ -549,30 +543,6 @@ RSpec.describe Jekyll::SecretPosts::Generator do
 end
 
 RSpec.describe Jekyll::SecretPosts::Hooks do
-  describe ".apply_secret_permalink" do
-    around do |example|
-      original = ENV.fetch("JEKYLL_SECRET_SALT", nil)
-      ENV["JEKYLL_SECRET_SALT"] = "test-salt"
-      example.run
-    ensure
-      ENV["JEKYLL_SECRET_SALT"] = original
-    end
-
-    it "sets permalink and sitemap on secret collection documents" do
-      doc = OpenStruct.new(
-        collection: OpenStruct.new(label: "secret"),
-        site: OpenStruct.new(config: { "secret_posts" => { "url_prefix" => "/s/" } }),
-        relative_path: "my-post.md",
-        data: {}
-      )
-
-      described_class.apply_secret_permalink(doc)
-
-      expect(doc.data["permalink"]).to match(%r{\A/s/[0-9a-f]{32}/\z})
-      expect(doc.data["sitemap"]).to eq(false)
-    end
-  end
-
   describe ".register_secret_collection" do
     let(:site) do
       double("Site", config: { "collections" => {} })
@@ -738,6 +708,14 @@ RSpec.describe Jekyll::SecretPosts::Hooks do
 end
 
 RSpec.describe "Secret posts integration" do
+  around do |example|
+    original = ENV.fetch("JEKYLL_SECRET_SALT", nil)
+    ENV["JEKYLL_SECRET_SALT"] = "integration-spec-salt-0123456789"
+    example.run
+  ensure
+    ENV["JEKYLL_SECRET_SALT"] = original
+  end
+
   it "outputs secret collection docs under /s/<token>/ not under _secret" do
     Dir.mktmpdir do |tmp|
       source = tmp
@@ -988,6 +966,246 @@ RSpec.describe "Secret posts integration" do
 
       written_tokens = Dir.children(File.join(dest, "s")).reject { |c| c == "index.html" }
       expect(written_tokens).to eq([logged_token])
+    end
+  end
+end
+
+RSpec.describe "Secret posts hardening" do
+  let(:logged) { [] }
+  let(:nav_body) { "---\ntitle: T\n---\nNEXT[{{ page.next.url }}]PREV[{{ page.previous.url }}]\n" }
+  let(:defaults_yml) do
+    "collections:\n  notes:\n    output: true\n" \
+      "defaults:\n  - scope:\n      path: \"\"\n    values:\n      permalink: /:collection/:name/\n"
+  end
+
+  around do |example|
+    original = ENV.fetch("JEKYLL_SECRET_SALT", nil)
+    ENV["JEKYLL_SECRET_SALT"] = "hardening-spec-salt-0123456789ab"
+    example.run
+  ensure
+    ENV["JEKYLL_SECRET_SALT"] = original
+  end
+
+  before do
+    allow(Jekyll.logger).to receive(:warn) { |*args| logged << args.join(" ") }
+  end
+
+  def write_files(src, files)
+    files.each do |path, body|
+      full = File.join(src, path)
+      FileUtils.mkdir_p(File.dirname(full))
+      File.write(full, body)
+    end
+  end
+
+  def with_site(files, config_yml: "", overrides: {})
+    Dir.mktmpdir do |src|
+      dest = File.join(src, "_site")
+      config_body = "plugins:\n  - jekyll-secret-posts\nsecret_posts:\n  index_layout: null\n#{config_yml}"
+      write_files(src, files.merge("_config.yml" => config_body))
+      config = Jekyll.configuration(
+        { "source" => src, "destination" => dest, "plugins" => ["jekyll-secret-posts"] }.merge(overrides)
+      )
+      yield Jekyll::Site.new(config), dest
+    end
+  end
+
+  def hashed_url(site, doc)
+    Jekyll::SecretPosts::UrlTokenizer.new(Jekyll::SecretPosts::Config.new(site.config))
+                                     .url_for(doc.collection.label, doc.relative_path)
+  end
+
+  def secret_docs(site)
+    site.collections["secret"].docs
+  end
+
+  def salt_warnings
+    logged.grep(/salt/i)
+  end
+
+  it "writes a secret post with a front matter permalink only under the hashed URL" do
+    with_site({ "_secret/post.md" => "---\ntitle: S\npermalink: /anything/\n---\nBody\n" }) do |site, dest|
+      site.process
+      url = hashed_url(site, secret_docs(site).first)
+      expect(File.file?(File.join(dest, url, "index.html"))).to eq(true)
+      expect(File.exist?(File.join(dest, "anything"))).to eq(false)
+    end
+  end
+
+  it "writes secret posts only under the hashed URL when defaults set a permalink for every document" do
+    with_site({ "_secret/post.md" => "---\ntitle: S\n---\nBody\n" }, config_yml: defaults_yml) do |site, dest|
+      site.process
+      url = hashed_url(site, secret_docs(site).first)
+      expect(File.file?(File.join(dest, url, "index.html"))).to eq(true)
+      expect(File.exist?(File.join(dest, "secret"))).to eq(false)
+    end
+  end
+
+  it "keeps applying the defaults permalink to a regular collection doc" do
+    files = { "_secret/post.md" => "---\ntitle: S\n---\nBody\n", "_notes/a.md" => "---\ntitle: A\n---\nBody\n" }
+    with_site(files, config_yml: defaults_yml) do |site, dest|
+      site.process
+      expect(site.collections["notes"].docs.first.url).to eq("/notes/a/")
+      expect(File.file?(File.join(dest, "notes", "a", "index.html"))).to eq(true)
+    end
+  end
+
+  it "warns about an ignored front matter permalink without revealing the token" do
+    with_site({ "_secret/post.md" => "---\ntitle: S\npermalink: /anything/\n---\nBody\n" }) do |site, _dest|
+      site.process
+      doc = secret_docs(site).first
+      token = hashed_url(site, doc).split("/").last
+      expect(logged).to include(a_string_including("permalink").and(including(doc.relative_path)))
+      expect(logged.none? { |line| line.include?(token) }).to eq(true)
+    end
+  end
+
+  it "warns about an ignored defaults permalink without revealing the token" do
+    with_site({ "_secret/post.md" => "---\ntitle: S\n---\nBody\n" }, config_yml: defaults_yml) do |site, _dest|
+      site.process
+      doc = secret_docs(site).first
+      token = hashed_url(site, doc).split("/").last
+      expect(logged).to include(a_string_including("permalink").and(including(doc.relative_path)))
+      expect(logged.none? { |line| line.include?(token) }).to eq(true)
+    end
+  end
+
+  it "logs no permalink warning for a secret post without a permalink" do
+    with_site({ "_secret/post.md" => "---\ntitle: S\n---\nBody\n" }) do |site, _dest|
+      site.process
+      expect(logged.grep(/permalink/)).to be_empty
+    end
+  end
+
+  it "renders page.url as a root-relative path when url_prefix has no leading slash" do
+    files = { "_secret/post.md" => "---\ntitle: S\n---\nURL[{{ page.url }}]\n" }
+    with_site(files, config_yml: "  url_prefix: \"secret/\"\n") do |site, _dest|
+      site.process
+      expect(secret_docs(site).first.output).to match(%r{URL\[/secret/\h{32}/\]})
+    end
+  end
+
+  it "forces sitemap to false on a secret post that sets sitemap: true" do
+    with_site({ "_secret/post.md" => "---\ntitle: S\nsitemap: true\n---\nBody\n" }) do |site, _dest|
+      site.process
+      expect(secret_docs(site).first.data["sitemap"]).to eq(false)
+    end
+  end
+
+  it "sets doc.url of every secret doc to the hashed URL" do
+    files = {
+      "_secret/a.md" => "---\ntitle: A\n---\nBody\n",
+      "_secret/b.md" => "---\ntitle: B\npermalink: /b-custom/\n---\nBody\n"
+    }
+    with_site(files) do |site, _dest|
+      site.process
+      expect(secret_docs(site).map(&:url)).to eq(secret_docs(site).map { |doc| hashed_url(site, doc) })
+    end
+  end
+
+  it "renders empty page.next and page.previous inside secret posts" do
+    files = { "_secret/a.md" => nav_body, "_secret/b.md" => nav_body, "_secret/c.md" => nav_body }
+    with_site(files) do |site, _dest|
+      site.process
+      docs = secret_docs(site)
+      docs.each do |doc|
+        expect(doc.output).to include("NEXT[]PREV[]")
+        (docs - [doc]).each { |other| expect(doc.output).not_to include(other.url) }
+      end
+    end
+  end
+
+  it "keeps page.next and page.previous in a regular collection" do
+    files = { "_secret/s.md" => nav_body, "_notes/a.md" => nav_body, "_notes/b.md" => nav_body }
+    with_site(files, config_yml: "collections:\n  notes:\n    output: true\n") do |site, _dest|
+      site.process
+      first, second = site.collections["notes"].docs.sort_by(&:relative_path)
+      expect(first.output).to include("NEXT[#{second.url}]")
+      expect(second.output).to include("PREV[#{first.url}]")
+    end
+  end
+
+  [nil, "", "   \t "].each do |salt|
+    it "raises a fatal error on build when the salt is #{salt.inspect}" do
+      ENV["JEKYLL_SECRET_SALT"] = salt
+      with_site({ "_secret/post.md" => "---\ntitle: S\n---\nBody\n" }) do |site, _dest|
+        expect { site.process }.to raise_error(Jekyll::Errors::FatalException, /JEKYLL_SECRET_SALT/)
+      end
+    end
+  end
+
+  it "warns and still builds when serving without a salt" do
+    ENV.delete("JEKYLL_SECRET_SALT")
+    with_site({ "_secret/post.md" => "---\ntitle: S\n---\nBody\n" }, overrides: { "serving" => true }) do |site, dest|
+      expect { site.process }.not_to raise_error
+      expect(logged.grep(/JEKYLL_SECRET_SALT/)).not_to be_empty
+      expect(File.file?(File.join(dest, secret_docs(site).first.url, "index.html"))).to eq(true)
+    end
+  end
+
+  it "warns without raising on build when the salt is shorter than 16 characters" do
+    ENV["JEKYLL_SECRET_SALT"] = "a" * 15
+    with_site({ "_secret/post.md" => "---\ntitle: S\n---\nBody\n" }) do |site, _dest|
+      expect { site.process }.not_to raise_error
+      expect(salt_warnings).not_to be_empty
+    end
+  end
+
+  it "warns without raising when serving with a salt shorter than 16 characters" do
+    ENV["JEKYLL_SECRET_SALT"] = "a" * 15
+    with_site({ "_secret/post.md" => "---\ntitle: S\n---\nBody\n" }, overrides: { "serving" => true }) do |site, _dest|
+      expect { site.process }.not_to raise_error
+      expect(salt_warnings).not_to be_empty
+    end
+  end
+
+  it "builds without a salt warning when the salt has exactly 16 characters" do
+    ENV["JEKYLL_SECRET_SALT"] = "a" * 16
+    with_site({ "_secret/post.md" => "---\ntitle: S\n---\nBody\n" }) do |site, _dest|
+      site.process
+      expect(salt_warnings).to be_empty
+    end
+  end
+
+  {
+    "a normal post_read hook that stores doc.url as the permalink" =>
+      'Jekyll::Hooks.register(:site, :post_read) { |s| s.documents.each { |d| d.data["permalink"] ||= d.url } }',
+    "a high post_read hook that reads doc.url" =>
+      "Jekyll::Hooks.register(:site, :post_read, priority: :high) { |s| s.documents.each(&:url) }",
+    "a post_init hook that reads doc.url" =>
+      "Jekyll::Hooks.register(:documents, :post_init, &:url)",
+    "a generator that adds a freshly read document to the collection" => <<~RUBY
+      Class.new(Jekyll::Generator) do
+        priority :low
+        def generate(site)
+          collection = site.collections["secret"]
+          doc = Jekyll::Document.new(File.join(site.source, "_secret/post.md"), site: site, collection: collection)
+          doc.read
+          collection.docs.replace([doc])
+        end
+      end
+    RUBY
+  }.each do |plugin, snippet|
+    it "publishes only the hashed URL alongside #{plugin}, loaded before this plugin" do
+      Dir.mktmpdir do |src|
+        dest = File.join(src, "_site")
+        write_files(src, "_secret/post.md" => "---\ntitle: S\n---\nBody\n",
+                         "_config.yml" => "secret_posts:\n  index_layout: null\n")
+        script = File.join(src, "build.rb")
+        File.write(script, <<~RUBY)
+          require "jekyll"
+          #{snippet}
+          require "jekyll-secret-posts"
+          Jekyll::Site.new(Jekyll.configuration("source" => ARGV[0], "destination" => ARGV[1])).process
+        RUBY
+        lib = File.expand_path("../lib", __dir__)
+        output, status = Open3.capture2e(RbConfig.ruby, "-I", lib, script, src, dest)
+
+        expect(status.success?).to eq(true), output
+        expect(output).not_to include("ignoring permalink")
+        expect(File.exist?(File.join(dest, "secret"))).to eq(false)
+        expect(Dir.children(File.join(dest, "s")).grep(/\A\h{32}\z/).size).to eq(1)
+      end
     end
   end
 end

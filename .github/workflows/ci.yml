@@ -16,9 +16,9 @@ jobs:
       fail-fast: false
       matrix:
         # Floor is the gemspec's required_ruby_version.
-        ruby: ["2.7", "3.0", "3.1", "3.2", "3.3"]
+        ruby: ["2.7", "3.0", "3.1", "3.2", "3.3", "3.4"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       # The committed lockfile pins the maintainer's platform and one Ruby. A
       # gem has to work against whatever each Ruby in the matrix resolves, so
@@ -26,7 +26,7 @@ jobs:
       - name: Drop the lockfile so each Ruby resolves its own dependencies
         run: rm -f Gemfile.lock
 
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
@@ -37,12 +37,12 @@ jobs:
     name: rubocop
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       - name: Drop the lockfile so the runner resolves its own dependencies
         run: rm -f Gemfile.lock
 
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           # Matches TargetRubyVersion in .rubocop.yml.
           ruby-version: "2.7"
@@ -54,9 +54,9 @@ jobs:
     name: gem build
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: "3.3"
 
